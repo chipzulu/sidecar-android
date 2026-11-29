@@ -1,4 +1,6 @@
-# Story Sidecar Android Reader 0.1.84
+# Story Sidecar Android Reader 0.1.85
+
+Configuration now has a one-line pen hint. Updates shows the available return method for the open book.
 
 Paired Wi-Fi returns: Keep Desktop 0.1.172 open. In Reader 0.1.84 with BOOX APK 0.1.27, finish your edit, then tap Updates → Send changes to paired PC. The Library book menu has the same action. The selected paired PC receives the changes for review. Click the review notice there. Cancelling review keeps the delivery available, including after restarting Desktop. Save return file remains available for USB.
 

@@ -105,7 +105,7 @@ function layout(){
   if(lastPageWidth!==fit.page){lastPageWidth=fit.page;clearTimeout(layoutTimer);layoutTimer=setTimeout(repaginate,100);}
 }
 function setOpen(id,open){if(id==='outline'||id==='configuration'){dock=open?id:'';$('close-panel').hidden=dock==='configuration';for(const name of ['outline','configuration']){$(name).hidden=dock!==name;$(name+'-toggle').setAttribute('aria-expanded',String(dock===name));}layout();return;}$(id).hidden=!open;if(id!=='connection')$(id+'-toggle').setAttribute('aria-expanded',String(open));layout();}
-$('connection-toggle').onclick=()=>{if(busy||credentialBusy)return;const panel=$('updates-panel');panel.hidden=!panel.hidden;if(!panel.hidden&&snapshot){const drafts=Object.keys(localStorage).filter(k=>k.startsWith('sidecar-book:'+snapshot.id+':draft:')).length;$('peer-status').textContent=snapshot.exchangeId?'Save a return file, then copy it to the PC.':(snapshot.syncBase?'Shared base: '+snapshot.syncBase.commit.slice(0,8):'Shared base unknown')+' · '+drafts+' local scene draft(s), including inline annotations. '+(tabletTextAllowed(snapshot)?'Scene text and annotations are sent together.':'Annotation-only book. Prose drafts remain local.');}$('connection-toggle').setAttribute('aria-expanded',String(!panel.hidden));};
+$('connection-toggle').onclick=()=>{if(busy||credentialBusy)return;const panel=$('updates-panel');panel.hidden=!panel.hidden;if(!panel.hidden&&snapshot){const drafts=Object.keys(localStorage).filter(k=>k.startsWith('sidecar-book:'+snapshot.id+':draft:')).length;$('peer-status').textContent=snapshot.exchangeId?returnHint():(snapshot.syncBase?'Shared base: '+snapshot.syncBase.commit.slice(0,8):'Shared base unknown')+' · '+drafts+' local scene draft(s), including inline annotations. '+(tabletTextAllowed(snapshot)?'Scene text and annotations are sent together.':'Annotation-only book. Prose drafts remain local.');}$('connection-toggle').setAttribute('aria-expanded',String(!panel.hidden));};
 $('outline-toggle').onclick=()=>setOpen('outline',$('outline').hidden);
 $('configuration-toggle').onclick=()=>setOpen('configuration',$('configuration').hidden);$('close-panel').onclick=()=>setOpen(dock,false);
 // Closing a panel never consumes the outside action or changes note-edit state.
@@ -494,12 +494,16 @@ async function returnToPC(id,wifi=false){
    }
    const bytes=await packReturn(book,capture.files.filter(f=>touched.has(f.path)),zipFiles);
    const name=book.title.replace(/[<>:"/\\|?*]/g,'_').slice(0,90)+' - tablet changes.sidecar-return';
-   const status=wifi?await sendPairedReturn(bytes,book.title,text=>message(text)):await saveReturnFile(name,bytes);
+   const status=wifi?await sendPairedReturn(bytes,book.title,text=>{message(text);if(!libraryMode)$('updates-status').textContent=text;}):await saveReturnFile(name,bytes);
    message(status);if(!libraryMode)$('updates-status').textContent=status;
  }catch(e){message(e.message,true);}
  finally{busy=false;controls();if(!libraryMode&&writer.active())await writerInk.open(snapshot);}
 }
+function returnHint(){
+ return window.pairedReturns ? 'Keep Desktop Sidecar open and tap Send changes to paired PC.' : 'Save a return file to transfer changes by USB.';
+}
 function showReturnActions(){
+ if(snapshot?.exchangeId&&!$('updates-panel').hidden)$('peer-status').textContent=returnHint();
  $('wifi-return-book').hidden=!snapshot?.exchangeId||!window.pairedReturns;
  $('wifi-return-book-menu').hidden=menuBook?.connection?.type!=='file'||!window.pairedReturns;
 }
