@@ -41,6 +41,7 @@ export function pasteManuscriptTarget(book,scene,target,text,command){
   return position;
  }
  // Older saved Writer sessions only recorded character offsets.
+ if(command==='place-draft'||command==='place-prose')throw Error('Open the scene and tap the destination again.');
  const {parts,text:source}=textMap([root],true);
  if(target.start<0||target.end<target.start||target.end>source.length)throw Error('The insertion location is no longer available.');
  if(target.start!==target.end&&text===target.originalText)return;

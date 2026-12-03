@@ -1,5 +1,6 @@
 import {textMap} from './inline-notes.js';
 import {keepMarker} from './shared/keep-together.js';
+import {draftTextHtml} from './shared/working-draft.js';
 
 // A caret belongs to a source paragraph, even when pagination splits it.
 // Within that paragraph a soft break counts as one character. The solitary
@@ -107,6 +108,42 @@ export function replaceAtPositions(root,target,value,command){
   const styles=[];
   const startNode=range.startContainer;
   for(let el=startNode.nodeType===Node.TEXT_NODE?startNode.parentElement:startNode;el && el!==first;el=el.parentElement)styles.unshift(el);
+  if(command==='place-prose'||command==='place-draft'){
+    if(!collapsed)throw Error('Tap once to choose an insertion point.');
+    const draft=styles.find(el=>el.hasAttribute('data-working-draft'));
+    if(draft){
+      const before=range.cloneRange(),after=range.cloneRange();
+      before.setStart(draft,0);after.setEnd(draft,draft.childNodes.length);
+      if(before.toString()&&after.toString())throw Error('Tap outside the existing working draft to place new text.');
+    }
+    // Split the surrounding inline elements too, so a new passage does not
+    // inherit an annotation or merge with an adjacent working draft.
+    cleanPlaceholder(first);
+    range.setEnd(first,first.childNodes.length);
+    const suffix=range.extractContents();
+    const lines=document.createElement('template');
+    lines.innerHTML=draftTextHtml(value,command==='place-draft');
+    const inserted=[...lines.content.children];
+    const lastLength=inserted.at(-1).textContent.length;
+    const formatting=styles.filter(el=>el.matches('em,i,strong,b,u,s'));
+    let paragraph=first;
+    for(const [index,line] of inserted.entries()){
+      if(index>0){
+        const next=first.cloneNode(false);paragraph.after(next);paragraph=next;
+      }
+      if(!line.textContent && ((index===0&&first.textContent)||(index===inserted.length-1&&suffix.textContent))){
+        line.querySelector('br')?.remove();
+      }
+      let run=paragraph;
+      for(const style of formatting){
+        const copy=style.cloneNode(false);run.append(copy);run=copy;
+      }
+      run.append(...line.childNodes);
+    }
+    paragraph.append(suffix);
+    return {changed:true,position:{paragraph:from.paragraph+inserted.length-1,
+      offset:(inserted.length===1?from.offset:0)+lastLength,preferEnd:true}};
+  }
   if(first===last)range.deleteContents();
   else{
     const tail=document.createRange();tail.selectNodeContents(last);tail.setEnd(range.endContainer,range.endOffset);tail.deleteContents();

@@ -1,3 +1,4 @@
+import {checklistMarker} from './card-checklist.js';
 // Version one uses the same stored ZIP entries as the DOCX and EPUB writers.
 const decoder = new TextDecoder('utf-8',{fatal:true});
 const manifestPath = 'sidecar-exchange.json';
@@ -80,7 +81,17 @@ function returnPath(path){
   if(path.split('/').some(p=>p.startsWith('.')||/[. ]$/.test(p)||/[<>*?"|]/.test(p)))throw invalid();
   if(path.split('/').some(p=>/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(p)))throw invalid();
   if(!(/^Book\/Chapters\/.+\.html?$/i.test(path)&&!path.split('/').slice(2,-1).some(p=>p.toLowerCase()==='notes')) &&
-     !/^Book\/Notes\/(?:Highlight |Converted draft )[a-f0-9-]{36}\.md$/.test(path))throw invalid();
+     !/^Book\/Notes\/(?:Highlight |Converted draft )[a-f0-9-]{36}\.md$/.test(path)&&!isChecklistCard(path))throw invalid();
+}
+export function isChecklistCard(path){return /^Book\/Cards\/.+\.md$/i.test(path);}
+export function validChecklistUpdate(before,after){
+  if(!before||!after)return false;
+  const left=decoder.decode(before).split(/(\r\n|\r|\n)/),right=decoder.decode(after).split(/(\r\n|\r|\n)/);
+  return left.length===right.length&&left.every((line,i)=>{
+    if(line===right[i])return true;
+    const marker=checklistMarker(line);
+    return i%2===0&&marker&&['! [ ] ','! [x] '].some(prefix=>right[i]===prefix+marker.text);
+  });
 }
 export async function packReturn(book,changed,zipFiles){
   const originals=new Map(book.files.map(f=>[f.path,f]));
@@ -89,6 +100,7 @@ export async function packReturn(book,changed,zipFiles){
   for(const f of changed){
     returnPath(f.path);
     const before=originals.get(f.path);
+    if(isChecklistCard(f.path)&&!validChecklistUpdate(before?.bytes,f.bytes))throw Error('Only checkbox changes to an existing card can be returned: '+f.path);
     files.push({path:f.path,base:before?.sha||null,size:f.bytes.length,hash:await hash(f.bytes)});
     entries.push([f.path,f.bytes]);
   }
@@ -105,7 +117,7 @@ export async function unpackReturn(file,bookId){
     returnPath(f.path);
     const key=f.path.toLowerCase(),bytes=entries.get(f.path);
     if(names.has(key)||!bytes||bytes.length!==f.size||await hash(bytes)!==f.hash||(f.base!==null&&!/^[a-f0-9]{40}$/.test(f.base)))throw invalid();
-    if(f.base===null&&/^Book\/Chapters\//i.test(f.path))throw invalid();
+    if(f.base===null&&(/^Book\/Chapters\//i.test(f.path)||isChecklistCard(f.path)))throw invalid();
     names.add(key);files.push({path:f.path,bytes,base:f.base});
   }
   return {id:await hash(raw),files};

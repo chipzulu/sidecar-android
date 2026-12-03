@@ -1,6 +1,7 @@
 import {ReceivedFileCount} from './received-files.js';
 import {unpackBook} from './shared/book-exchange.js';
-import {importExchangeBook,exchangeEntry} from './storage.js';
+import {exchangeEntry} from './storage.js';
+import {receiveExchange} from './exchange-update.js';
 import {blobSha} from './api.js';
 import {bookModel} from './model.js';
 
@@ -26,7 +27,7 @@ function handleReturn(bridge,m){
  if(!m.type.startsWith('return-'))return false;
  const item=outbound;
  if(!item)return true;
- if(m.type==='return-queued'){item.progress('Waiting for '+m.name+'… Keep the Reader open.');}
+ if(m.type==='return-queued'){item.pc=m.name;item.progress('Waiting for '+m.name+'… Keep the Reader open.');}
  else if(m.type==='return-error'){clearTimeout(item.timer);outbound=null;item.reject(Error(m.message));}
  else if(item.job===m.job&&m.type==='return-chunk'){
    item.renew();const chunk=item.bytes.subarray(m.offset,m.offset+131072);
@@ -36,7 +37,7 @@ function handleReturn(bridge,m){
    bridge.postMessage(JSON.stringify({id:m.id,seq:m.seq,result:btoa(binary)}));
    item.progress('Sending '+item.count.files+' files · '+(m.offset+chunk.length).toLocaleString()+' / '+item.bytes.length.toLocaleString()+' bytes');
  }else if(item.job===m.job&&m.type==='return-delivered'){
-   clearTimeout(item.timer);outbound=null;item.resolve('Received on PC. Choose Review tablet changes in Desktop Sidecar.');
+   clearTimeout(item.timer);outbound=null;item.resolve({device:item.pc||'PC',message:'Received on PC. Choose Review tablet changes in Desktop Sidecar.'});
  }
  return true;
 }
@@ -60,11 +61,11 @@ export function enableBookInbox({unavailable,added,notice}){
    if(current?.dialog){current.dialog.close();current.dialog.remove();}
    current=null;
  }
- function prompt(offer){
+ function prompt(offer,update){
    const dialog=document.createElement('dialog'),heading=document.createElement('h2'),sender=document.createElement('p');
-   heading.textContent='Add “'+offer.title+'” to your library?';sender.textContent='From '+offer.from;
+   heading.textContent=(update?'Update “':'Add “')+offer.title+(update?'” on this tablet?':'” to your library?');sender.textContent='From '+offer.from+(update?' · Your writing position and Writer scratchpad stay on this tablet.':'');
    const accept=document.createElement('button'),decline=document.createElement('button');
-   accept.textContent='Add book';decline.textContent='Decline';dialog.append(heading,sender,decline,accept);
+   accept.textContent=update?'Update this book':'Add book';decline.textContent='Decline';dialog.append(heading,sender,decline,accept);
    document.body.append(dialog);current.dialog=dialog;
    return new Promise(resolve=>{
      let choice='declined';
@@ -89,8 +90,8 @@ export function enableBookInbox({unavailable,added,notice}){
        if(unavailable())result='busy';
        else{
          const entry=await exchangeEntry(m.book);
-         if(entry)result=entry.exchangeRevision===m.revision?'duplicate':'kept';
-         else{current={...m,parts:[],received:0,count:new ReceivedFileCount(),nextUpdate:0};result=await prompt(m);
+         if(entry?.exchangeRevision===m.revision)result='duplicate';
+         else{current={...m,parts:[],received:0,count:new ReceivedFileCount(),nextUpdate:0};result=await prompt(m,Boolean(entry));
            if(result==='accept'&&current?.id===m.id){current.accepted=true;receiving();}}
        }
      }else if(current?.id===m.id){
@@ -110,10 +111,10 @@ export function enableBookInbox({unavailable,added,notice}){
          for(const f of copy.files)f.sha=await blobSha(f.bytes);
          copy.title=bookModel(copy).title;
          show(copy.title+' · Saving '+copy.files.length+' files to library…');
-         const saved=await importExchangeBook(copy,{activate:false});
-         current.complete=true;show(copy.title+' · '+copy.files.length+' files received and saved.',true);
-         result=saved.duplicate?'duplicate':'added';
-         await added(saved.book).catch(e=>notice(e.message));
+         const saved=await receiveExchange(copy,{source:current.from||'Paired PC'});
+         current.complete=true;show(saved.pending?copy.title+' · Update ready for review in Library.':copy.title+' · '+copy.files.length+' files received and saved.',true);
+         result=saved.pending?'kept':saved.duplicate?'duplicate':'added';
+         await added(saved).catch(e=>notice(e.message));
        }
      }
    }catch(e){if(current){current.complete=true;show('Receive failed · '+e.message,true);}notice(e.message);}

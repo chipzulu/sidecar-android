@@ -1,4 +1,12 @@
-# Reader 0.1.71 verification
+# Reader 0.1.86 verification
+
+Chrome checks exercised both Add book entry points, the narrow and wide layouts, and the difference between an overlaid and a docked Outline. A card checkbox was changed with the keyboard, reopened offline, and returned to Desktop. Repeating the same return applied zero further edits. A simulated GitHub repository received and returned the same checklist.
+
+The Writer checks covered recognition, insertion as ordinary prose and a working draft, multiline placement, cancellation, and recovery after the destination scene changed and the book reopened. Navigation checks covered repeated phrases, cross-paragraph matches, a handwritten note in another chapter and returning to the original passage after reflow or earlier edits.
+
+Two simulated BOOX peers exchanged books and edits with packaged Desktop 0.1.181. The tests covered a clean update, overlapping edits, shelf review, cancellation, persistent return receipts, independent tablet connections, and preservation of the Writer scratchpad. Physical pen feel and real Wi-Fi conditions require an on-device check.
+
+## Reader 0.1.71 verification
 
 Chrome tests exercised tapping a manuscript caret, swiping with simulated pen input in both directions, editing a selection, and repeating Space, New line and Backspace. The saved book reopened with the expected text and highlights.
 

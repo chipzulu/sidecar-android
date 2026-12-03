@@ -5,6 +5,8 @@ import {gitBlobSha,checkBackupInventory} from './shared/github-backup.js';
 import {peerIdentity,editOrigin,jsonOrigin,fileKind,receivePlan} from './shared/peer-state.js';
 import {encodeNote,noteFilename} from './shared/annotation-brush.js';
 import {workKey,readBookIdentity,bookIdentity,saveBook} from './storage.js';
+import {checklistBytes} from './checklist-edits.js';
+import {isChecklistCard} from './shared/book-exchange.js';
 export async function preparePeerSend(book){
  if(!book.syncBase||book.syncDetached||book.syncBase.identity!==peerIdentity(book.repository,book.branch))throw Error('Shared starting version is unknown. Nothing was sent.');
  return collectTabletFiles(book);
@@ -27,8 +29,15 @@ export async function collectTabletFiles(book){
  for(const [id,row] of blocks){
   const path=draftBlockPath(id),bytes=new TextEncoder().encode(encodeBlock(row));files.set(path,{path,bytes,sha:await gitBlobSha(bytes)});
  }
+ const cards=new Map(),cardPrefix=workKey(book,'checklist');
+ for(const key of Object.keys(localStorage).filter(k=>k.startsWith(cardPrefix))){
+  const path=key.slice(cardPrefix.length),edit=JSON.parse(localStorage.getItem(key)),file=files.get(path);
+  if(!file||!isChecklistCard(path)||edit.base!==file.sha||typeof edit.text!=='string')throw Error('The saved checklist needs review before sending: '+path);
+  const bytes=checklistBytes(file,edit.text);
+  files.set(path,{...file,bytes,sha:await gitBlobSha(bytes)});cards.set(path,edit);
+ }
  const captured=[...files.values()].map(f=>({...f,size:f.bytes.length}));if(!book.exchangeId)checkBackupInventory(captured);
- return {files:captured,drafts,notes,blocks};
+ return {files:captured,drafts,notes,blocks,cards};
 }
 export async function publishPeerChanges(book,client,progress=()=>{}){
  if(await readBookIdentity(book.id)!==bookIdentity(book))throw Error('The offline book changed. Reopen it before sending.');
@@ -41,12 +50,18 @@ export async function publishPeerChanges(book,client,progress=()=>{}){
  const result=await client.upload(remote,files,prior,progress);
  if(await readBookIdentity(book.id)!==bookIdentity(book))throw Error('GitHub accepted the snapshot, but this device changed books during sending. Local work was retained. Reopen and check before retrying.');
  const base=restricted?selectedBase(book.syncBase,book.repository,book.branch,result.head,files,paths):null;
- const next={...book,files:restricted?selectedFiles(book.files,files,paths):files,commit:base?base.commit:result.head,peerReceipt:{blocks:[...capture.blocks].filter(([id])=>!paths||paths.has(draftBlockPath(id))),drafts:[...capture.drafts].filter(([path])=>!paths||paths.has(path)),notes:[...capture.notes].filter(([id])=>!paths||paths.has('Book/Notes/'+noteFilename(id)))}};await saveBook(next,{sent:true,base});
+ const next={...book,files:restricted?selectedFiles(book.files,files,paths):files,commit:base?base.commit:result.head,peerReceipt:{cards:[...capture.cards].filter(([path])=>!paths||paths.has(path)),blocks:[...capture.blocks].filter(([id])=>!paths||paths.has(draftBlockPath(id))),drafts:[...capture.drafts].filter(([path])=>!paths||paths.has(path)),notes:[...capture.notes].filter(([id])=>!paths||paths.has('Book/Notes/'+noteFilename(id)))}};await saveBook(next,{sent:true,base});
  reconcilePublished(next);return {book:next,uploaded:result.uploaded,scenes:capture.drafts.size,annotations:capture.notes.size,restricted,retainedDrafts:restricted?[...capture.drafts.keys()].filter(path=>!paths.has(path)).length:0};
 }
 
 export function reconcilePublished(next){
  const receipt=next.peerReceipt;if(!receipt)return;reconcileBlocks(next,receipt.blocks);
+ for(const [path,sent] of receipt.cards||[]){
+  const key=workKey(next,'checklist',path),latest=JSON.parse(localStorage.getItem(key)||'null');
+  if(!latest||latest.base!==sent.base)continue;
+  if(latest.text===sent.text)localStorage.removeItem(key);
+  else{const file=next.files.find(f=>f.path===path);localStorage.setItem(key,JSON.stringify({...latest,base:file.sha}));}
+ }
  for(const [path,draft] of receipt.drafts){
   const key=workKey(next,'draft',path),latest=JSON.parse(localStorage.getItem(key)||'null');if(!latest)continue;
   if(JSON.stringify(latest)===JSON.stringify(draft))localStorage.removeItem(key);
@@ -66,7 +81,7 @@ export async function receivePeerBook(previous,incoming){
  const local=await preparePeerSend(previous),plan=receivePlan(previous.syncBase,previous.repository,previous.branch,local.files,incoming.files);
  if(plan.conflicts.length)throw Error('Receive stopped. Both copies changed these files: '+plan.conflicts.join('; ')+'. No local files or drafts were changed. Comparison is not available yet.');
  const remote=new Map(incoming.files.map(f=>[f.path,f.sha])),current=new Map(local.files.map(f=>[f.path,f.sha]));
- incoming.peerReceipt={blocks:[...local.blocks].filter(([id])=>current.get(draftBlockPath(id))===remote.get(draftBlockPath(id))),drafts:[...local.drafts].filter(([path])=>current.get(path)===remote.get(path)),notes:[...local.notes].filter(([id])=>{const path='Book/Notes/'+noteFilename(id);return current.get(path)===remote.get(path);})};
+ incoming.peerReceipt={cards:[...local.cards].filter(([path])=>current.get(path)===remote.get(path)),blocks:[...local.blocks].filter(([id])=>current.get(draftBlockPath(id))===remote.get(draftBlockPath(id))),drafts:[...local.drafts].filter(([path])=>current.get(path)===remote.get(path)),notes:[...local.notes].filter(([id])=>{const path='Book/Notes/'+noteFilename(id);return current.get(path)===remote.get(path);})};
  await saveBook(incoming);reconcilePublished(incoming);
  return {applied:plan.apply.length,kept:plan.keep.length};
 }

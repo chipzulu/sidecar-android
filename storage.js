@@ -42,7 +42,7 @@ async function db(){await libraryReady;return database;}
 export async function listConnections(){const d=await db();return request(d.transaction('connections').objectStore('connections').getAll());}
 export async function rememberConnection(book){const d=await db(),c=connection(book),tx=d.transaction(['connections','meta'],'readwrite'),done=completed(tx);tx.objectStore('connections').put(c);tx.objectStore('meta').put(c.key,'lastConnection');await done;return c;}
 export async function lastConnection(){const d=await db(),key=await request(d.transaction('meta').objectStore('meta').get('lastConnection'));return key?request(d.transaction('connections').objectStore('connections').get(key)):null;}
-export async function readBook(id){const d=await db();id ||= await request(d.transaction('meta').objectStore('meta').get('active'));const book=id?await request(d.transaction('snapshots').objectStore('snapshots').get(id)):undefined;if(book&&!book.syncBase&&!book.syncDetached&&book.commit)book.syncBase=sharedBase(book.repository,book.branch,book.commit,book.files);return book;}
+export async function readBook(id){const d=await db();id ||= await request(d.transaction('meta').objectStore('meta').get('active'));const book=id?await request(d.transaction('snapshots').objectStore('snapshots').get(id)):undefined;if(book&&!book.syncBase&&!book.syncDetached&&book.commit)book.syncBase=sharedBase(book.repository,book.branch,book.commit,book.files);if(book?.hasExchangeCleanup)await finishExchangeCleanup(d,book);return book;}
 export async function readBookIdentity(id){return bookIdentity(await readBook(id));}
 export async function findBook(repository,branch){const d=await db(),row=await request(d.transaction('library').objectStore('library').index('remote').get(connection({repository,branch}).key));return row?readBook(row.id):undefined;}
 export async function selectBook(id){const d=await db(),tx=d.transaction(['library','meta'],'readwrite'),done=completed(tx);const r=tx.objectStore('library').get(id);r.onsuccess=()=>{if(!r.result){tx.abort();return;}tx.objectStore('meta').put(id,'active');};await done;return readBook(id);}
@@ -61,34 +61,84 @@ export async function saveBook(book,{sent=false,base=null}={}){
 export async function exchangeEntry(id){
  const d=await db();return request(d.transaction('library').objectStore('library').index('remote').get('exchange:'+id));
 }
-export async function importExchangeBook(book,{activate=true}={}){
+// Cleanup is replayable if the app stops between the IndexedDB commit and local edits.
+async function finishExchangeCleanup(database,book){
+ const tx=database.transaction('meta','readwrite'),done=completed(tx),meta=tx.objectStore('meta'),key='exchange-cleanup:'+book.id,get=meta.get(key);
+ let problem;
+ get.onsuccess=()=>{try{
+ if(!get.result||get.result.revision!==book.revision)return;
+ for(const {kind,detail='',items,raw} of get.result.entries){
+   const key=workKey(book,kind,detail),current=localStorage.getItem(key);
+   if(!current)continue;
+   if(!items){if(current===raw)localStorage.removeItem(key);continue;}
+   const rows=JSON.parse(current);let changed=false;
+   for(const [id,value] of items)if(JSON.stringify(rows[id])===value){delete rows[id];changed=true;}
+   if(changed)localStorage.setItem(key,JSON.stringify(rows));
+ }
+ meta.delete(key);
+ }catch(e){problem=e;tx.abort();}};
+ try{await done;}catch(e){throw problem||e;}
+}
+export async function importExchangeBook(book,{activate=true,source='file',previous=null,cleanup=[],unchanged,expectedPending}={}){
  const d=await db(),remote='exchange:'+book.exchangeId;
  const tx=d.transaction(['library','snapshots','meta'],'readwrite'),done=completed(tx);
  const rows=tx.objectStore('library'),lookup=rows.index('remote').get(remote);
- let id,conflict=false,duplicate=false;
+ let id,reason,duplicate=false;
  lookup.onsuccess=()=>{
    const old=lookup.result;
-   if(old && old.exchangeRevision!==book.exchangeRevision){conflict=true;return;}
+   if((old?.exchangeRevision||null)!==(previous?.exchangeRevision||null)&&old?.exchangeRevision!==book.exchangeRevision){
+     reason='The shelf copy changed. Open the update again.';tx.abort();return;
+   }
+   if(expectedPending&&old?.pendingUpdate!==expectedPending){reason='Another edition arrived. Open Review incoming update again.';tx.abort();return;}
+   if(unchanged&&!unchanged()){reason='Local edits changed while reviewing. Open the update again.';tx.abort();return;}
    id=old?.id||crypto.randomUUID();
-   if(old){duplicate=true;}else{
+   if(old?.exchangeRevision===book.exchangeRevision){duplicate=true;}else{
      const now=new Date().toISOString();
-     rows.add({id,remote,exchangeRevision:book.exchangeRevision,connection:{type:'file'},title:book.title,createdAt:now,lastReceivedAt:now});
-     tx.objectStore('snapshots').add({...book,id,revision:crypto.randomUUID(),repository:'',branch:'',commit:book.exchangeRevision,syncDetached:true,downloadedAt:now},id);
+     let receipt=old?.returnReceipt;
+     if(receipt&&previous){
+       const next=new Map(book.files.map(f=>[f.path,f.sha])),before=new Map(previous.files.map(f=>[f.path,f.sha]));
+       const carried=Object.entries(receipt.files).filter(([path,sha])=>next.get(path)!==sha&&next.get(path)===before.get(path));
+       receipt={...receipt,revision:book.exchangeRevision,files:Object.fromEntries(carried)};
+     }
+     rows.put({...old,id,remote,exchangeRevision:book.exchangeRevision,connection:{type:'file'},title:book.title,createdAt:old?.createdAt||now,lastReceivedAt:now,receivedFrom:source,pendingUpdate:null,returnReceipt:receipt});
+     const revision=crypto.randomUUID();
+     tx.objectStore('snapshots').put({...book,id,hasExchangeCleanup:!!cleanup.length,revision,repository:'',branch:'',commit:book.exchangeRevision,syncDetached:true,downloadedAt:now},id);
+     if(cleanup.length)tx.objectStore('meta').put({revision,entries:cleanup},'exchange-cleanup:'+id);
+     tx.objectStore('meta').delete('incoming:'+id);
    }
    if(activate)tx.objectStore('meta').put(id,'active');
  };
+ try{await done;}catch(e){throw reason?Error(reason):e;}
+ return {book:await readBook(id),duplicate,updated:!!previous&&!duplicate};
+}
+export async function stageExchangeUpdate(previous,book,source){
+ const d=await db(),tx=d.transaction(['library','meta'],'readwrite'),done=completed(tx),rows=tx.objectStore('library'),get=rows.get(previous.id);
+ get.onsuccess=()=>{
+   if(get.result?.exchangeRevision!==previous.exchangeRevision){tx.abort();return;}
+   rows.put({...get.result,pendingUpdate:book.exchangeRevision});
+   tx.objectStore('meta').put({book,source},'incoming:'+previous.id);
+ };
  await done;
- if(conflict)throw Error('This book is already on your shelf with a different starting version. Your local copy was kept.');
- return {book:await readBook(id),duplicate};
+}
+export async function stagedExchangeUpdate(id){const d=await db();return request(d.transaction('meta').objectStore('meta').get('incoming:'+id));}
+export async function recordExchangeReturn(book,receipt){
+ const d=await db(),tx=d.transaction('library','readwrite'),done=completed(tx),rows=tx.objectStore('library'),get=rows.get(book.id);
+ get.onsuccess=()=>{
+   if(get.result?.exchangeRevision!==book.exchangeRevision)return;
+   const time=new Date().toISOString();
+   if(receipt.kind==='download')rows.put({...get.result,downloadStartedAt:time});
+   else rows.put({...get.result,returnReceipt:{...receipt,revision:book.exchangeRevision,time}});
+ };
+ await done;
 }
 export async function removeBook(book){
  const d=await db(),tx=d.transaction(['library','snapshots','meta'],'readwrite'),done=completed(tx);
  const r=tx.objectStore('snapshots').get(book.id);
- r.onsuccess=()=>{if(bookIdentity(r.result)!==bookIdentity(book)){tx.abort();return;}tx.objectStore('library').delete(book.id);tx.objectStore('snapshots').delete(book.id);tx.objectStore('meta').delete('writer:'+book.id);tx.objectStore('meta').delete('writer-info:'+book.id);const a=tx.objectStore('meta').get('active');a.onsuccess=()=>{if(a.result===book.id)tx.objectStore('meta').delete('active');};};
+ r.onsuccess=()=>{if(bookIdentity(r.result)!==bookIdentity(book)){tx.abort();return;}tx.objectStore('library').delete(book.id);tx.objectStore('snapshots').delete(book.id);tx.objectStore('meta').delete('writer:'+book.id);tx.objectStore('meta').delete('writer-info:'+book.id);tx.objectStore('meta').delete('incoming:'+book.id);const a=tx.objectStore('meta').get('active');a.onsuccess=()=>{if(a.result===book.id)tx.objectStore('meta').delete('active');};};
  await done;clearBookWork(book);
 }
 export async function markBookSent(book){const d=await db(),tx=d.transaction('library','readwrite'),done=completed(tx),s=tx.objectStore('library'),r=s.get(book.id);r.onsuccess=()=>{if(r.result)s.put({...r.result,lastSentAt:new Date().toISOString()});};await done;}
-export async function listBooks(){const d=await db(),rows=await request(d.transaction('library').objectStore('library').getAll());return Promise.all(rows.map(async row=>({...row,writerStrokes:(await request(d.transaction('meta').objectStore('meta').get('writer-info:'+row.id)))?.strokes||0,writerTextUnits:(await request(d.transaction('meta').objectStore('meta').get('writer-info:'+row.id)))?.textUnits||0,offline:true,hasLocalWork:Object.keys(localStorage).some(k=>k.startsWith('sidecar-book:'+row.id+':draft:')),remoteStatus:row.remoteCheckedAt?(row.remoteChanged?'newer-backup':'up-to-date'):'not-checked'})));}
+export async function listBooks(){const d=await db(),rows=await request(d.transaction('library').objectStore('library').getAll());return Promise.all(rows.map(async row=>({...row,writerStrokes:(await request(d.transaction('meta').objectStore('meta').get('writer-info:'+row.id)))?.strokes||0,writerTextUnits:(await request(d.transaction('meta').objectStore('meta').get('writer-info:'+row.id)))?.textUnits||0,offline:true,hasLocalWork:Object.keys(localStorage).some(k=>k.startsWith(workKey(row,'draft'))||k.startsWith(workKey(row,'checklist'))),remoteStatus:row.remoteCheckedAt?(row.remoteChanged?'newer-backup':'up-to-date'):'not-checked'})));}
 
 export async function relinkBook(book,repository,branch){
  const d=await db(),c=connection({repository,branch}),tx=d.transaction(['library','snapshots','connections'],'readwrite'),done=completed(tx);

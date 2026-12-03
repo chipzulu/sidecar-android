@@ -18,7 +18,7 @@ import {annotationTargets,hasAnnotationNote,touchesWorkingDraft,decodeNote,encod
 
 
 
-export function mountHighlights({reader,viewport,status,onWriting,onEditScene,onKeyboardInput,onQuickEdit,onDraftAction,beforeMenu,canEditScene=()=>true}){
+export function mountHighlights({reader,viewport,status,onWriting,onEditScene,onKeyboardInput,onQuickEdit,onDraftAction,onFind,onLocateNote,beforeMenu,canEditScene=()=>true}){
 
   const $=id=>document.getElementById(id);
 
@@ -28,7 +28,7 @@ export function mountHighlights({reader,viewport,status,onWriting,onEditScene,on
 
   $('highlight-quote').after(inkPreview);
 
-  let book, rows={}, active=null, captured=null, reattach=null, sending=false;
+  let book, chapters=[], rows={}, active=null, captured=null, reattach=null, sending=false;
 
   const tools=$('highlight-tools'), hint=$('highlight-hint');
 
@@ -173,7 +173,6 @@ export function mountHighlights({reader,viewport,status,onWriting,onEditScene,on
 
   $('highlight-cancel').onclick=stopPicking;
 
-  $('browse-highlights').onclick=()=>{stopPicking();list();};
 
   function roots(path){return [...reader.querySelectorAll('p[data-block]')].filter(p=>p.dataset.scene===path);}
 
@@ -228,6 +227,7 @@ export function mountHighlights({reader,viewport,status,onWriting,onEditScene,on
   }
   function load(snapshot,model){
 
+    chapters=model.chapters;
     scenes=new Map(model.chapters.flatMap(c=>c.scenes.map(s=>[s.path,s])));
 
     book=snapshot;stopPicking();active=null;rows=JSON.parse(localStorage.getItem(key())||'{}');
@@ -413,11 +413,49 @@ export function mountHighlights({reader,viewport,status,onWriting,onEditScene,on
   function list(){
 
     if(!closePad())return;
+    stopPicking();
 
     active=null;$('highlight-fields').hidden=true;const box=$('highlight-list');box.hidden=false;box.replaceChildren();
     $('handwrite-note').hidden=true;
 
-    for(const {note} of Object.values(rows).filter(row=>!row.discarded&&row.note&&(row.note.anchorKind!=='point'||hasAnnotationNote(row.note)))){const button=document.createElement('button');button.textContent=(note.unattached?'Unattached · ':'')+note.quote;button.onclick=()=>open(note);box.append(button);}
+    const groups=new Map(),unattached=[];
+    for(const {note,discarded} of Object.values(rows)){
+      if(discarded||!note||(note.anchorKind==='point'&&!hasAnnotationNote(note)))continue;
+      if(note.unattached||!scenes.has(note.path)){unattached.push(note);continue;}
+      if(!groups.has(note.path))groups.set(note.path,[]);
+      groups.get(note.path).push(note);
+    }
+    const heading=(tag,text)=>{const h=document.createElement(tag);h.textContent=text;box.append(h);};
+    function row(note,attached){
+      const b=document.createElement('button');b.textContent=note.quote||'Note at cursor';
+      const preview=note.body?.split(/\r?\n/)[0]||(note.ink?.strokes?.length?'Handwritten note':'');
+      if(preview){const detail=document.createElement('small');detail.textContent=preview; b.append(detail);}
+      b.onclick=async()=>{
+        if(!attached){open(note);return;}
+        dialog.close();
+        try{
+          if(!await onLocateNote(note))return;
+          if(note.ink?.strokes?.length&&annotationsVisible){
+            if(rows[note.id].collapsed){persist({...rows,[note.id]:{...rows[note.id],collapsed:false}});repaint();}
+          }else if(hasAnnotationNote(note)||!annotationsVisible){open(note);}
+        }catch(e){open(note);$('highlight-message').textContent=e.message;}
+      };
+      box.append(b);
+    }
+    for(const chapter of chapters){
+      let first=true;
+      for(const scene of chapter.scenes){
+        const group=groups.get(scene.path);if(!group)continue;
+        if(first){heading('h3',chapter.name);first=false;}
+        heading('h4',scene.name);
+        const positions=new Map();
+        const raw=document.createElement('div');raw.append(inlineFragment(scene.html));
+        for(const [i,mark] of [...raw.querySelectorAll('mark[data-annotation]')].entries())if(!positions.has(mark.dataset.annotation))positions.set(mark.dataset.annotation,i);
+        group.sort((a,b)=>(positions.get(a.id)??Infinity)-(positions.get(b.id)??Infinity)||a.start-b.start);
+        for(const note of group)row(note,true);
+      }
+    }
+    if(unattached.length){heading('h3','Unattached notes');for(const note of unattached)row(note,false);}
 
     $('highlight-message').textContent=box.childElementCount?'Choose a note or highlight.':'No saved annotations.';
 
@@ -558,8 +596,11 @@ export function mountHighlights({reader,viewport,status,onWriting,onEditScene,on
         const anchor=selectionAnchor(at.path,roots(at.path),chosen||at.range);
         if(anchor)apply({...anchor,anchorKind:chosen?'highlight':'point'});
       });
-      if(chosen)add('Copy',()=>navigator.clipboard.writeText(selectedReadingText(roots(at.path),chosen))
-        .then(()=>status('Selection copied.'),()=>status('Could not copy the selection.',true)));
+      if(chosen){
+        const words=selectedReadingText(roots(at.path),chosen);
+        add('Copy',()=>navigator.clipboard.writeText(words).then(()=>status('Selection copied.'),()=>status('Could not copy the selection.',true)));
+        add('Find in manuscript',()=>onFind(words));
+      }
       if(highlight)add('Remove Highlight',()=>removeHighlight(highlight.id));
       else if(allowMark&&(chosen||at.word))add('Highlight',()=>{
         const anchor=selectionAnchor(at.path,roots(at.path),chosen||at.word);
@@ -663,7 +704,7 @@ export function mountHighlights({reader,viewport,status,onWriting,onEditScene,on
 
   },true);
 
-  return {load,sceneEdited,selectionMenu,prepareSend(){if(!closePad())throw Error('Finish the current pen stroke before sending.');mergeInk();},beforeRender:()=>{gestures.reset();if(menu.open)menu.close();if(!closePad())return false;resetWritingPosition(viewport);return true;},repaint,async send(inbox){
+  return {load,list,sceneEdited,selectionMenu,prepareSend(){if(!closePad())throw Error('Finish the current pen stroke before sending.');mergeInk();},beforeRender:()=>{gestures.reset();if(menu.open)menu.close();if(!closePad())return false;resetWritingPosition(viewport);return true;},repaint,async send(inbox){
 
     if(!closePad())throw Error('Save the handwriting before sending.');
 

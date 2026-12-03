@@ -1,7 +1,8 @@
 import {listBooks,readBook,workKey} from './storage.js';
+import {exchangeChanges} from './exchange-update.js';
 
 import {coffeeBook,coffeeOrder,coffeeFirst,mountCoffee} from './shared/coffee-book.js';
-export function mountLibrary({open,add,error,options}){
+export function mountLibrary({open,add,error,options,review}){
  const $=id=>document.getElementById(id);let books=[],index=0,revision=0,urls=[],opening=false;
  let launch=true,anchor=null,revealOnReturn=false;
  const tiles=()=>coffeeOrder([...books,{id:'add',title:'Add a book'}],anchor);
@@ -35,15 +36,31 @@ export function mountLibrary({open,add,error,options}){
   if(item===coffeeBook)return;
   if(item.id==='add'){line('Import a Sidecar book file or download a GitHub backup.');line('Downloaded books remain available offline.');return;}
   line('Available offline');
-  if(item.writerTextUnits)line('Writer text: '+item.writerTextUnits+' passages saved on this device (not sent to GitHub).');
-  if(item.writerStrokes)line('Writer draft: '+item.writerStrokes+' strokes saved on this device (not sent to GitHub).');
+  if(item.writerTextUnits||item.writerStrokes)line('Writer scratchpad on this device · '+[item.writerTextUnits&&item.writerTextUnits+' text passage'+(item.writerTextUnits===1?'':'s'),item.writerStrokes&&item.writerStrokes+' pen stroke'+(item.writerStrokes===1?'':'s')].filter(Boolean).join(' · '));
+  if(item.connection.type==='file'){
+   const from=item.receivedFrom&&item.receivedFrom!=='file'?'Received from '+item.receivedFrom:'Imported from file';
+   line(from+' · '+new Date(item.lastReceivedAt).toLocaleString());
+   if(item.pendingUpdate){const b=document.createElement('button');b.textContent='Review incoming update…';b.onclick=()=>review(item.id);$('library-details').append(b);}
+   const receipt=item.returnReceipt;
+   if(receipt){
+    const when=new Date(receipt.time).toLocaleString();
+    line(receipt.kind==='wifi'?'Delivered to '+receipt.device+' · '+when+' · review on PC':'Return file saved · '+when);
+   }
+   if(item.downloadStartedAt&&(!receipt||item.downloadStartedAt>receipt.time))line('Return download started · '+new Date(item.downloadStartedAt).toLocaleString());
+   try{
+    const {since}=await exchangeChanges(await readBook(item.id),receipt);
+    if(ticket!==revision)return;
+    const after=receipt?' since last return':' to return';
+    line(since.length?since.length+' changed file'+(since.length===1?'':'s')+after:receipt?'No new changes since last return':'No changes to return');
+   }catch(e){if(ticket===revision)line(e.message);}
+   return;
+  }
   let notes=0;try{notes=Object.values(JSON.parse(localStorage.getItem(workKey(item,'highlights'))||'{}')).filter(r=>r.dirty&&!r.discarded).length;}catch{}
   if(notes)line(`${notes} annotation${notes===1?'':'s'} waiting to send`);
-  line(item.hasLocalWork?'Local edits stored on this device':'No local edits');
-  if(item.connection.type==='file'){line('Imported from file · '+new Date(item.lastReceivedAt).toLocaleDateString());return;}
+  if(item.hasLocalWork||!notes)line(item.hasLocalWork?'Local manuscript or card edits stored on this device':'No manuscript or card edits to send');
   line('GitHub · '+item.connection.repository+' · '+item.connection.branch);
   const date=value=>value?new Date(value).toLocaleString(): 'Not yet';
-  line('Last received: '+date(item.lastReceivedAt));line('Last annotation send: '+date(item.lastSentAt));
+  line('Last received: '+date(item.lastReceivedAt));line('Last sent to GitHub: '+date(item.lastSentAt));
   line(item.remoteStatus==='not-checked'?'Remote changes: not checked':(item.remoteStatus==='up-to-date'?'Backup matches GitHub':'Different backup on GitHub')+' · checked '+date(item.remoteCheckedAt));
  }
  $('library-previous').onclick=()=>select(index-1);$('library-next').onclick=()=>select(index+1);

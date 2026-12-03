@@ -6,12 +6,14 @@ import {readWriterDraft,writeWriterDraft} from './storage.js';
 
 // One independent writing draft per library book. Only commit-complete saves
 // acknowledge native strokes; unfinished writes keep their warning indicator.
-export function mountWriterInk({status,beforeWriting,onApplyDraft,onSelection}){
+export function mountWriterInk({status,beforeWriting,onApplyDraft,chooseDestination,targetChanged,onSelection}){
  const host=document.getElementById('writer-ink-canvas'),tools=document.getElementById('writer-ink-tools');
  let pad=null,owner=null,capturing=false,generation=0,locked=false,fitTimer=0,touch=null,operation=false,textDirty=false,revision=null,textState={accepted:[],pending:null};
  const button=(label,glyph,fn)=>{const b=document.createElement('button');b.type='button';b.title=label;b.setAttribute('aria-label',label);b.textContent=glyph;if(label==='Writer pen'||label==='Writer eraser'){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 26 26');svg.setAttribute('aria-hidden','true');const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',label==='Writer pen'?'M4 20l4-1 12-12-5-5L3 14z M13 4l5 5 M4 14l5 5':'M3 14L13 4a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-8 8H8z M7 10l10 10 M13 20h9');svg.append(path);b.replaceChildren(svg);}b.onclick=async()=>{try{await fn();}catch(e){status(e.message,true);}refresh();};tools.append(b);return b;};
  const textControls=document.getElementById('writer-text-controls'),accept=document.getElementById('writer-accept'),conversionStatus=document.getElementById('writer-conversion-status');
  const draftField=document.getElementById('writer-draft-text');
+ const apply=document.getElementById('writer-draft-apply');
+ let needsDestination=false,placing=false;
  const pen=button('Writer pen','✎',()=>choose('pen'));
  const eraser=button('Writer eraser','▱',()=>choose('eraser'));
  button('Undo writer stroke','↶',()=>pad?.undo());
@@ -33,7 +35,7 @@ export function mountWriterInk({status,beforeWriting,onApplyDraft,onSelection}){
  action('Retry save',async()=>{await settle();});
  let nativeLock=null,renderingText=false;
  function refresh(){
-  const lock=capturing||operation;
+  const lock=capturing||(operation&&!placing);
   if(lock!==nativeLock){nativeLock=lock;logEvent('writer guard '+lock);window.SidecarApp?.postMessage(lock?'writer-touch-lock':'writer-touch-unlock');}
   document.body.classList.toggle('writer-pen-active',capturing);
   document.getElementById('writer-ink-title').textContent=pad&&!capturing?'Paused':'Handwriting';
@@ -42,9 +44,13 @@ export function mountWriterInk({status,beforeWriting,onApplyDraft,onSelection}){
   for(const b of tools.querySelectorAll('button'))b.disabled=!pad||locked||operation;
   convertButton.disabled=!pad||locked||operation||!pad.strokeCount();
   accept.disabled=!pad||locked||operation||!textState.pending||textState.pending.stale;
-  for(const id of ['writer-draft-apply','writer-draft-cancel','writer-text-delete','writer-text-enter','writer-text-space'])document.getElementById(id).disabled=locked||operation;
-  draftField.readOnly=locked||operation||!!textPreview(textState);
-  for(const id of ['writer-text-delete','writer-text-space','writer-text-enter','writer-draft-apply'])document.getElementById(id).disabled=locked||operation||!!textPreview(textState);
+  const editingLocked=!pad||locked||operation;
+  document.getElementById('writer-draft-cancel').disabled=editingLocked;
+  draftField.readOnly=editingLocked||!!textPreview(textState);
+  for(const id of ['writer-text-delete','writer-text-space','writer-text-enter'])document.getElementById(id).disabled=draftField.readOnly;
+  apply.textContent=needsDestination?'Keep my wording and choose another place':'Paste back';
+  const canDeleteSelection=textState.edit?.kind==='range'&&textState.edit.start!==textState.edit.end&&!needsDestination;
+  apply.disabled=draftField.readOnly||(!writerText(textState).trim()&&!canDeleteSelection);
   document.getElementById('writer-clear-text').hidden=false;
   document.getElementById('writer-clear-text').disabled=!pad||locked||operation||(!writerText(textState)&&!textState.pending);
  }
@@ -54,7 +60,7 @@ export function mountWriterInk({status,beforeWriting,onApplyDraft,onSelection}){
   if(operation){status("Wait for conversion or saving to finish.");return false;}
   generation++;clearTimeout(fitTimer);
   if(pad){if(!pause())return false;if(!await settle()){status('Handwriting has not finished saving. Stay here and retry, or copy ink data from ⋯.',true);return false;}pad.dispose();pad=null;}
-  owner=null;textDirty=false;capturing=false;host.replaceChildren();textState={accepted:[],pending:null};conversionStatus.textContent='';renderText();draftField.scrollTop=draftField.scrollHeight;paintTarget();refresh();return true;
+  owner=null;textDirty=false;capturing=false;needsDestination=false;host.replaceChildren();textState={accepted:[],pending:null};conversionStatus.textContent='';renderText();draftField.scrollTop=draftField.scrollHeight;paintTarget();refresh();return true;
  }
  async function open(book){
   if(pad&&owner?.id===book.id)return;
@@ -62,7 +68,9 @@ export function mountWriterInk({status,beforeWriting,onApplyDraft,onSelection}){
   const ticket=++generation;owner=book;host.textContent='Loading writing draft…';
   try{
    const saved=await readWriterDraft(book);if(ticket!==generation)return;
-   host.replaceChildren();revision=saved?.revision||null;textState=saved?.text||{accepted:[],pending:null};textDirty=false;renderText();
+   host.replaceChildren();revision=saved?.revision||null;textState=saved?.text||{accepted:[],pending:null};textDirty=false;
+   needsDestination=!!textState.edit&&targetChanged(textState.edit);if(needsDestination)conversionStatus.textContent='The original passage changed. Your wording is saved here.';
+   renderText();
    const bounds=host.parentElement.getBoundingClientRect();
    const initial=saved?.ink||{version:1,width:800,height:Math.max(300,Math.min(12000,Math.floor((bounds.height-50)*800/Math.max(1,bounds.width)))),strokes:[]};
    createPad(initial);
@@ -137,7 +145,9 @@ export function mountWriterInk({status,beforeWriting,onApplyDraft,onSelection}){
   if(!pad||!pause()||!await settle())return false;
   if(textState.edit&&textState.edit.id!==edit.id)throw Error('Apply or cancel the draft already open in the conversion frame first.');
   if(!textState.edit){const next={...textState,edit,caret:{start:edit.text.length,end:edit.text.length},pending:textState.pending?{...textState.pending,stale:true}:null};revision=await writeWriterDraft(owner,pad.copy(),revision,next);textState=next;}
-  conversionStatus.textContent='';renderText();draftField.scrollTop=draftField.scrollHeight;paintTarget();refresh();return true;
+  needsDestination=targetChanged(textState.edit);
+  conversionStatus.textContent=needsDestination?'The original passage changed. Your wording is saved here.':'';
+  renderText();draftField.scrollTop=draftField.scrollHeight;paintTarget();refresh();return true;
  }
 
  function paintTarget(){
@@ -189,16 +199,35 @@ export function mountWriterInk({status,beforeWriting,onApplyDraft,onSelection}){
  document.getElementById('writer-text-enter').onclick=()=>editLocal('\n');
  document.getElementById('writer-text-space').onclick=()=>editLocal(' ');
  function editLocal(insert,backspace=false){if(textPreview(textState)||!pause())return;textState=replaceText(textState,insert,{backspace});textDirty=true;conversionStatus.textContent=textState.pending?'Text changed — convert again.':'';renderText();refresh();void settle();}
- document.getElementById('writer-draft-apply').onclick=async()=>{
-  if(textPreview(textState)||operation||!pause()||!await settle())return;
-  operation=true;refresh();
-  try{if(!textState.edit){await onApplyDraft?.({kind:'new',text:writerText(textState)});return;}await onApplyDraft?.(textState.edit);const next={...textState};delete next.edit;next.caret=null;revision=await writeWriterDraft(owner,pad.copy(),revision,next);textState=next;renderText();refresh();conversionStatus.textContent='Pasted back.';}
-  catch(e){status(e.message,true);conversionStatus.textContent=e.message;}finally{operation=false;refresh();}
+ let applying=false;
+ apply.onclick=async()=>{
+  if(applying||apply.disabled||!pause())return;
+  applying=true;
+  try{
+   if(!await settle())return;
+   const edit=textState.edit;
+   if(edit&&!needsDestination&&targetChanged(edit)){
+    needsDestination=true;conversionStatus.textContent='The original passage changed. Your wording is saved here.';return;
+   }
+   placing=!edit||needsDestination;operation=true;refresh();
+   if(placing){
+    if(!await chooseDestination(writerText(textState)))return;
+   }else await onApplyDraft(edit);
+   if(edit){
+    // The manuscript write has succeeded. If cleanup cannot be saved yet,
+    // keep the new scratch state in memory so Retry save can finish it.
+    const next={...textState,caret:null};delete next.edit;
+    textState=next;textDirty=true;needsDestination=false;renderText();
+    revision=await writeWriterDraft(owner,pad.copy(),revision,next);textDirty=false;
+   }
+   conversionStatus.textContent='Saved in the manuscript.';
+  }catch(e){status(e.message,true);conversionStatus.textContent=e.message;}
+  finally{placing=false;operation=false;applying=false;refresh();}
  };
  document.getElementById('writer-draft-cancel').onclick=async()=>{
   if(!pause()||!await settle()||!textState.edit)return;
   if(!confirm('Cancel draft editing? The manuscript block will remain unchanged.'))return;
-  try{const next={...textState};delete next.edit;next.caret=null;revision=await writeWriterDraft(owner,pad.copy(),revision,next);textState=next;renderText();refresh();}catch(e){status(e.message,true);}
+  try{const next={...textState};delete next.edit;next.caret=null;revision=await writeWriterDraft(owner,pad.copy(),revision,next);textState=next;needsDestination=false;conversionStatus.textContent='';renderText();refresh();}catch(e){status(e.message,true);}
  };
  function fitSurface(){
   clearTimeout(fitTimer);if(!pad||operation)return;

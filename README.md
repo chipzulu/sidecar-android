@@ -1,4 +1,17 @@
-# Story Sidecar Android Reader 0.1.85
+# Story Sidecar Android Reader 0.1.86
+
+## Writing and reviewing on the tablet
+
+- After converting and accepting new handwriting, tap **Paste back**, point at a passage, and choose **Insert as draft** or **Insert as prose**. Edits to an existing draft still go back in one tap. If its scene changes, **Keep my wording and choose another place** lets you place the revision elsewhere.
+- Open **Outline** for **Find in manuscript** and **Annotations**. Find uses the scope you chose in the Outline. You can also start with selected words in the manuscript or a visible reference card. Open a result or note to visit its passage, then tap **Back to my place** to resume reading.
+- Small screens keep the mode, page navigation and Outline on one row. **⋯** contains Library, Configuration and Updates. An Outline covering the page closes when you choose a passage. A docked Outline can stay beside it.
+- The **+** cover and **Add book** offer the same **From file** and **From GitHub** choices. To receive a Wi-Fi delivery, keep the library open and send from your paired PC.
+- Send a newer copy of a shelved book from the PC, or import its new exchange file. An update preserves the reading place, Writer scratchpad and compatible local edits. When both sides changed a file, use **Review incoming update…** on the shelf to inspect the two copies. The shelf also records the last return and how many files have changed since then.
+- Markdown work items are checkboxes on tablet reference cards. Tap the box to change it, or select its text to search. On editable books the check travels with your next return or full GitHub send. Use **Desktop 0.1.181 or later** to receive card updates from Wi-Fi or USB. Annotation-only books show the checklist read-only.
+
+Publish the contents of the ZIP's `site` folder with your usual Reader update. The existing BOOX 0.1.27 APK works with this release.
+
+## Reader 0.1.85
 
 Configuration now has a one-line pen hint. Updates shows the available return method for the open book.
 
